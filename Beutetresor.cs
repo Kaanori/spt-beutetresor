@@ -16,7 +16,7 @@ namespace Beutetresor
 {
 	// Schiebt waehrend des Einsatzes Erkennungsmarken und Schluessel aus
 	// Rucksack, Weste und Taschen selbsttaetig in den Sicherheitsbehaelter.
-	[BepInPlugin("com.kaan.beutetresor", "Beutetresor", "1.3.0")]
+	[BepInPlugin("com.kaan.beutetresor", "Beutetresor", "1.4.0")]
 	[BepInDependency("com.SPT.core")]
 	public class MainPlugin : BaseUnityPlugin
 	{
@@ -301,12 +301,27 @@ namespace Beutetresor
 		///   4. der Tresor selbst
 		/// Liegt der Fund schon im Tresor, kommen nur Etuis im Tresor in Frage -
 		/// aus dem sicheren Tresor wandert nichts zurueck in den Rucksack.</summary>
+		///
+		/// 1.4.0: Schluessel zuerst in den KM Case (Keymaster), wenn einer im
+		/// Tresor liegt. Der Quest Case (Aufgaben-Gepaeck) ist nie ein Ziel -
+		/// er steht in keiner der Listen (FaecherSammeln).
 		private static ItemAddress FreienPlatzSuchen(Ziele ziele, Item gegenstand, bool schonImTresor)
 		{
 			CompoundItem jetzigerHalter = Halter(gegenstand);
 
 			if (InFaecherEinsortieren.Value)
 			{
+				if (ziele.KmCase != null && (object)ziele.KmCase != (object)jetzigerHalter && IstSchluessel(gegenstand))
+				{
+					// Keymasters Grenze fuer fremde Schluessel (10 Plaetze)
+					// prueft TryFindLocationForItem mit - ist sie voll, geht
+					// es mit der alten Reihenfolge weiter.
+					ItemAddress km = ImGitterSuchen(ziele.KmCase, gegenstand);
+					if (km != null)
+					{
+						return km;
+					}
+				}
 				ItemAddress a = InFaechernSuchen(ziele.EtuisTresor, gegenstand, jetzigerHalter);
 				if (a != null || schonImTresor)
 				{
@@ -371,9 +386,22 @@ namespace Beutetresor
 			}
 		}
 
+		/// <summary>Quest Case aus Aufgaben-Gepaeck - dort legt der
+		/// Beutetresor nie etwas hinein.</summary>
+		internal const string QuestCaseId = "61afb620726b3782be0c8801";
+
+		/// <summary>KM Case von Keymaster - erstes Ziel fuer Schluessel.</summary>
+		internal const string KmCaseId = "6707ed1c4b4d4b6d00000001";
+
+		private static bool IstSchluessel(Item gegenstand)
+		{
+			return gegenstand != null && gegenstand.GetItemComponent<KeyComponent>() != null;
+		}
+
 		private sealed class Ziele
 		{
 			public CompoundItem Tresor;
+			public CompoundItem KmCase;
 			public List<CompoundItem> EtuisTresor = new List<CompoundItem>();
 			public List<CompoundItem> BeutelTresor = new List<CompoundItem>();
 			public List<CompoundItem> EtuisRucksack = new List<CompoundItem>();
@@ -418,7 +446,8 @@ namespace Beutetresor
 				foreach (Item drin in gitter[i].Items)
 				{
 					CompoundItem fach = drin as CompoundItem;
-					if (fach == null || fach.Grids == null || fach.Grids.Length == 0)
+					if (fach == null || fach.Grids == null || fach.Grids.Length == 0
+						|| fach.StringTemplateId == QuestCaseId)
 					{
 						continue;
 					}
@@ -455,6 +484,7 @@ namespace Beutetresor
 			NachRangSortieren(z.BeutelTresor);
 			NachRangSortieren(z.EtuisRucksack);
 			foreach (CompoundItem e in z.EtuisTresor) z.AlleEtuis.Add(e);
+			z.KmCase = z.EtuisTresor.FirstOrDefault(e => e.StringTemplateId == KmCaseId);
 			foreach (CompoundItem e in z.EtuisRucksack) z.AlleEtuis.Add(e);
 			return z;
 		}
@@ -629,6 +659,12 @@ namespace Beutetresor
 				}
 				CompoundItem halter = Halter(g);
 				if (halter != null && ziele.AlleEtuis.Contains(halter))
+				{
+					continue;
+				}
+				// Im Quest Case bleibt liegen, was dort hingelegt wurde -
+				// nur Schluessel gehoeren nicht hinein und wandern weiter.
+				if (halter != null && halter.StringTemplateId == QuestCaseId && !IstSchluessel(g))
 				{
 					continue;
 				}

@@ -17,7 +17,7 @@ bug, please open an [issue](https://github.com/Kaanori/spt-beutetresor/issues).
 
 ## Installation
 
-1. Download `Beutetresor-1.3.0.zip` from the [Releases](https://github.com/Kaanori/spt-beutetresor/releases) page.
+1. Download `Beutetresor-1.4.0.zip` from the [Releases](https://github.com/Kaanori/spt-beutetresor/releases) page.
 2. Extract it **into your SPT game folder** (the folder that contains `EscapeFromTarkov.exe`).
    The ZIP already has the right layout; the mod ends up in `BepInEx/plugins/`.
    On Windows, make sure "Extract All" does not add an extra subfolder.
@@ -34,6 +34,8 @@ scanned. Detection works via the item components `DogtagComponent` and
 `KeyComponent`, not via template lists. That way keys from mods and future
 additions are covered without maintenance. Keycards carry the same
 `KeyComponent` and are covered too.
+
+Since 1.4.0 keys go to the **KM Case** (Keymaster) first, when one is in your secure container (if it is full, the usual order applies). The **Quest Case** of Aufgaben-Gepaeck is never used as a target: whatever you put there stays; only keys are moved out.
 
 If there is no room in the secure container, the item stays where it is
 and is retried on the next pass.
@@ -76,4 +78,4 @@ Bugs and questions: [GitHub issues](https://github.com/Kaanori/spt-beutetresor/i
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/Kaanori/spt-beutetresor/blob/main/LICENSE).
