@@ -1,3 +1,4 @@
+using BepInEx.Unity.IL2CPP;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,15 +11,16 @@ using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace Beutetresor
 {
-	// Schiebt waehrend des Einsatzes Erkennungsmarken und Schluessel aus
-	// Rucksack, Weste und Taschen selbsttaetig in den Sicherheitsbehaelter.
-	[BepInPlugin("com.kaan.beutetresor", "Beutetresor", "1.4.0")]
-	[BepInDependency("com.SPT.core")]
-	public class MainPlugin : BaseUnityPlugin
+	// During the raid, automatically moves dog tags and keys from
+	// backpack, vest and pockets into the secure container.
+	[BepInPlugin("com.kaan.beutetresor", "Beutetresor", "2.0.0")]
+	[BepInDependency("com.sptushonka.core")]
+	public class MainPlugin : BasePlugin
 	{
 		private const EquipmentSlot SlotRucksack = (EquipmentSlot)4;
 		private const EquipmentSlot SlotSicherheitsbehaelter = (EquipmentSlot)5;
@@ -39,36 +41,32 @@ namespace Beutetresor
 		internal static ConfigEntry<bool> RucksackEtuisNutzen;
 		internal static ConfigEntry<bool> TresorNachsortieren;
 
-		private static FieldInfo _feldSteuerung;
-		private static PropertyInfo _eigenschaftSteuerung;
-		private static bool _steuerungGesucht;
-
 		private float _naechstePruefung;
 
-		// Solange ein Inventar- oder Beutefenster offen ist, wird nicht umgeraeumt.
-		// Grund: Ein Zug waehrend geoeffnetem Fenster veraendert die Gitter unter der
-		// laufenden Anzeige - die Oberflaeche zeigt dann veraltete oder doppelte Inhalte.
+		// While an inventory or loot window is open, nothing is moved.
+		// Reason: a move while a window is open changes the grids under the
+		// live display - the UI then shows stale or duplicate contents.
 		//
-		// Nicht allein auf Close() verlassen: Wird der Bildschirm auf anderem Weg
-		// weggeschaltet (Leiche pluendern, Tod, Ausgang), kommt Close() nicht an
-		// und die Sperre blieb in 1.2.0 fuer den Rest des Einsatzes haengen -
-		// dann wurde gar nichts mehr einsortiert. Deshalb merken wir uns das
-		// Fenster und sehen bei jedem Takt nach, ob es wirklich noch sichtbar ist.
+		// Don't rely on Close() alone: if the screen is switched away by
+		// another route (looting a body, death, extract), Close() doesn't arrive
+		// and in 1.2.0 the lock stayed stuck for the rest of the raid -
+		// then nothing was sorted at all any more. So we remember the
+		// window and check on every tick whether it is really still visible.
 		private static bool _fensterOffen;
 		private static MonoBehaviour _offenesFenster;
 		private static float _naechstePruefungStatisch;
 
-		internal static void FensterGeoeffnet(object __instance)
+		internal static void FensterGeoeffnet(MonoBehaviour fenster)
 		{
 			_fensterOffen = true;
-			_offenesFenster = __instance as MonoBehaviour;
+			_offenesFenster = fenster;
 		}
 
 		internal static void FensterGeschlossen()
 		{
 			_fensterOffen = false;
 			_offenesFenster = null;
-			_naechstePruefungStatisch = 0f;   // gleich nach dem Schliessen einmal aufraeumen
+			_naechstePruefungStatisch = 0f;   // tidy up once right after closing
 		}
 
 		private static bool FensterWirklichOffen()
@@ -85,73 +83,126 @@ namespace Beutetresor
 			return true;
 		}
 
-		private void Awake()
+		private static MainPlugin _selbst;
+
+		public override void Load()
 		{
-			Eingeschaltet = Config.Bind("1. Allgemein", "Eingeschaltet", true,
-				"Raeumt waehrend des Einsatzes selbsttaetig in den Sicherheitsbehaelter um.");
-			InFaecherEinsortieren = Config.Bind("1. Allgemein", "In Faecher im Tresor einsortieren", true,
-				"Legt jeden Fund in den passenden Behaelter IM Tresor - Schluessel ins\n"
-				+ "Schluesseletui, Marken ins Marken-Etui - statt lose ins Raster.\n"
-				+ "Welcher Behaelter passt, entscheiden dessen eigene Filter; Faecher\n"
-				+ "ohne Filter kommen zuletzt dran, damit ein grosser Beutel nichts\n"
-				+ "wegschnappt. Passt kein Fach, landet der Fund wie bisher im Tresor.\n"
-				+ "Behaelter in Behaeltern werden mit durchsucht.");
-			RucksackEtuisNutzen = Config.Bind("1. Allgemein", "Etuis im Rucksack nutzen", true,
-				"Ist im Tresor kein passendes Etui (oder es ist voll), wandert der Fund\n"
-				+ "in ein passendes Etui im Rucksack - etwa ein Marken-Etui. Erst wenn\n"
-				+ "auch dort nichts passt, landet er lose im Tresor.");
-			TresorNachsortieren = Config.Bind("1. Allgemein", "Im Tresor nachsortieren", true,
-				"Marken, Schluessel und Geld, die lose im Tresor oder in einem Beutel\n"
-				+ "darin liegen, in das passende Etui im Tresor umlegen.");
-			NimmErkennungsmarken = Config.Bind("2. Was", "Erkennungsmarken", true,
-				"Dogtags von erledigten Gegnern in den Sicherheitsbehaelter legen.");
-			NimmSchluessel = Config.Bind("2. Was", "Schluessel", true,
-				"Schluessel und Schluesselkarten in den Sicherheitsbehaelter legen.");
-			NimmGeld = Config.Bind("2. Was", "Geld", true,
-				"Rubel, Dollar, Euro und GP-Muenzen in den Sicherheitsbehaelter legen.\n"
-				+ "Liegt eine Geldboerse darin, wandert es dank ihrer Filter von selbst\n"
-				+ "dort hinein.");
-			AusRucksack = Config.Bind("3. Woher", "Rucksack", true, "Auch aus dem Rucksack holen.");
-			AusWeste = Config.Bind("3. Woher", "Weste", true, "Auch aus der Weste holen.");
-			AusTaschen = Config.Bind("3. Woher", "Taschen", true, "Auch aus den Hosentaschen holen.");
-			Pruefabstand = Config.Bind("4. Takt", "Pruefabstand (Sekunden)", 1f,
-				new ConfigDescription("Wie oft nachgesehen wird. Kleiner heisst schneller, kostet aber minimal Leistung.",
+			_selbst = this;
+			Eingeschaltet = Config.Bind("1. General", "Enabled", true,
+				"Automatically moves loot into the secure container during the raid.");
+			InFaecherEinsortieren = Config.Bind("1. General", "Sort into cases in the container", true,
+				"Puts every find into the matching case INSIDE the secure container - keys into\n"
+				+ "the key tool, dogtags into the dogtag case - instead of loose in the grid.\n"
+				+ "Which case fits is decided by its own filters; compartments\n"
+				+ "without filters come last, so a large pouch does not\n"
+				+ "grab everything. If nothing fits, the find goes into the container as before.\n"
+				+ "Containers inside containers are searched too.");
+			RucksackEtuisNutzen = Config.Bind("1. General", "Use cases in the backpack", true,
+				"If there is no matching case in the secure container (or it is full), the find goes\n"
+				+ "into a matching case in the backpack - a dogtag case, for example. Only if\n"
+				+ "nothing fits there either does it end up loose in the secure container.");
+			TresorNachsortieren = Config.Bind("1. General", "Tidy up the secure container", true,
+				"Move dogtags, keys and money lying loose in the secure container or in a pouch\n"
+				+ "inside it into the matching case in the container.");
+			NimmErkennungsmarken = Config.Bind("2. What", "Dogtags", true,
+				"Put dogtags of killed enemies into the secure container.");
+			NimmSchluessel = Config.Bind("2. What", "Keys", true,
+				"Put keys and keycards into the secure container.");
+			NimmGeld = Config.Bind("2. What", "Money", true,
+				"Put roubles, dollars, euros and GP coins into the secure container.\n"
+				+ "If there is a wallet inside, its filters make the money go\n"
+				+ "in there by itself.");
+			AusRucksack = Config.Bind("3. Sources", "Backpack", true, "Also take from the backpack.");
+			AusWeste = Config.Bind("3. Sources", "Rig", true, "Also take from the rig.");
+			AusTaschen = Config.Bind("3. Sources", "Pockets", true, "Also take from the pockets.");
+			Pruefabstand = Config.Bind("4. Timing", "Check interval (seconds)", 1f,
+				new ConfigDescription("How often to check. Smaller means faster but costs a little performance.",
 					new AcceptableValueRange<float>(0.25f, 10f), Array.Empty<object>()));
-			MeldungAnzeigen = Config.Bind("5. Anzeige", "Meldung im Spiel", true,
-				"Blendet kurz ein, was in den Sicherheitsbehaelter gewandert ist.");
-			Protokoll = Config.Bind("5. Anzeige", "Ins Protokoll schreiben", false,
-				"Schreibt jede Umlagerung in die BepInEx-Logdatei.");
+			MeldungAnzeigen = Config.Bind("5. Display", "In-game message", true,
+				"Briefly shows what was moved into the secure container.");
+			Protokoll = Config.Bind("5. Display", "Write log", false,
+				"Writes every move to the BepInEx log file.");
+			SettingsMigration.Run(Config, Log,
+				("1. Allgemein", "Eingeschaltet", Eingeschaltet),
+				("1. Allgemein", "In Faecher im Tresor einsortieren", InFaecherEinsortieren),
+				("1. Allgemein", "Etuis im Rucksack nutzen", RucksackEtuisNutzen),
+				("1. Allgemein", "Im Tresor nachsortieren", TresorNachsortieren),
+				("2. Was", "Erkennungsmarken", NimmErkennungsmarken),
+				("2. Was", "Schluessel", NimmSchluessel),
+				("2. Was", "Geld", NimmGeld),
+				("3. Woher", "Rucksack", AusRucksack),
+				("3. Woher", "Weste", AusWeste),
+				("3. Woher", "Taschen", AusTaschen),
+				("4. Takt", "Pruefabstand (Sekunden)", Pruefabstand),
+				("5. Anzeige", "Meldung im Spiel", MeldungAnzeigen),
+				("5. Anzeige", "Ins Protokoll schreiben", Protokoll));
 			FensterwaechterSetzen();
-			Logger.LogInfo("[Beutetresor] Aktiv.");
+			// BasePlugin gets no Unity messages; a small component drives Update().
+			AddComponent<Treiber>();
+			Log.LogInfo("[Beutetresor] Active.");
 		}
 
-		// Haengt sich an Oeffnen und Schliessen des Inventarbildschirms.
+		// Hooks into opening and closing of the inventory screen.
 		private void FensterwaechterSetzen()
 		{
 			try
 			{
-				MethodInfo zeigen = typeof(InventoryScreen)
-					.GetMethods(BindingFlags.Instance | BindingFlags.Public)
-					.FirstOrDefault(m => m.Name == "Show"
-						&& m.GetParameters().Any(pp => pp.ParameterType == typeof(CompoundItem)));
-				MethodInfo schliessen = AccessTools.Method(typeof(InventoryScreen), "Close", null, null);
-				if (zeigen == null || schliessen == null)
-				{
-					Logger.LogWarning("[Beutetresor] Fensterwaechter nicht gesetzt: Methode nicht gefunden.");
-					return;
-				}
-				Harmony harmony = new Harmony("com.kaan.beutetresor.fensterwaechter");
-				harmony.Patch(zeigen, postfix: new HarmonyMethod(typeof(MainPlugin), nameof(FensterGeoeffnet)));
-				harmony.Patch(schliessen, prefix: new HarmonyMethod(typeof(MainPlugin), nameof(FensterGeschlossen)));
-				Logger.LogInfo("[Beutetresor] Fensterwaechter aktiv.");
+				new ZeigenPatch().Enable();
+				new SchliessenPatch().Enable();
+				Log.LogInfo("[Beutetresor] Window watcher active.");
 			}
 			catch (Exception ex)
 			{
-				Logger.LogError("[Beutetresor] Fensterwaechter fehlgeschlagen: " + ex);
+				Log.LogError("[Beutetresor] Window watcher failed: " + ex);
 			}
 		}
 
-		private void Update()
+		private class ZeigenPatch : ModulePatch
+		{
+			protected override MethodBase GetTargetMethod()
+			{
+				// The overload with the loot item, as in 4.1.
+				return AccessTools.Method(typeof(InventoryScreen), nameof(InventoryScreen.Show), new[]
+				{
+					typeof(EFT.HealthSystem.IHealthController), typeof(InventoryController),
+					typeof(EFT.Quests.QuestController), typeof(EFT.Achievements.AchievementsController),
+					typeof(EFT.Prestige.PrestigeController), typeof(CompoundItem), typeof(EInventoryTab),
+					typeof(IEftSession), typeof(ItemContext), typeof(bool)
+				});
+			}
+
+			[PatchPostfix]
+			private static void Danach(InventoryScreen __instance)
+			{
+				FensterGeoeffnet(__instance);
+			}
+		}
+
+		private class SchliessenPatch : ModulePatch
+		{
+			protected override MethodBase GetTargetMethod()
+			{
+				return AccessTools.Method(typeof(InventoryScreen), nameof(InventoryScreen.Close));
+			}
+
+			[PatchPrefix]
+			private static void Vorher()
+			{
+				FensterGeschlossen();
+			}
+		}
+
+		private class Treiber : MonoBehaviour
+		{
+			public Treiber(IntPtr pointer) : base(pointer) { }
+
+			private void Update()
+			{
+				_selbst?.Takt();
+			}
+		}
+
+		private void Takt()
 		{
 			if (!Eingeschaltet.Value || FensterWirklichOffen())
 			{
@@ -159,7 +210,7 @@ namespace Beutetresor
 			}
 			if (_naechstePruefungStatisch == 0f)
 			{
-				_naechstePruefung = 0f;          // Fenster wurde eben geschlossen
+				_naechstePruefung = 0f;          // Window was just closed
 				_naechstePruefungStatisch = -1f;
 			}
 			if (Time.time < _naechstePruefung)
@@ -173,40 +224,20 @@ namespace Beutetresor
 			}
 			catch (Exception ex)
 			{
-				Logger.LogError("[Beutetresor] Fehler beim Umraeumen: " + ex);
+				Log.LogError("[Beutetresor] Error while moving: " + ex);
 			}
 		}
 
-		// Holt den Inventar-Steuerer des Spielers. Bewusst ueber Reflection:
-		// der Membername wandert zwischen EFT-Fassungen.
+		// Gets the player's inventory controller.
 		private static InventoryController SteuererHolen(Player spieler)
 		{
 			if (spieler == null)
 			{
 				return null;
 			}
-			if (!_steuerungGesucht)
-			{
-				_steuerungGesucht = true;
-				Type t = spieler.GetType();
-				_eigenschaftSteuerung = t.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-					.FirstOrDefault(p => typeof(InventoryController).IsAssignableFrom(p.PropertyType) && p.GetIndexParameters().Length == 0);
-				if (_eigenschaftSteuerung == null)
-				{
-					_feldSteuerung = t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-						.FirstOrDefault(f => typeof(InventoryController).IsAssignableFrom(f.FieldType));
-				}
-			}
 			try
 			{
-				if (_eigenschaftSteuerung != null)
-				{
-					return _eigenschaftSteuerung.GetValue(spieler) as InventoryController;
-				}
-				if (_feldSteuerung != null)
-				{
-					return _feldSteuerung.GetValue(spieler) as InventoryController;
-				}
+				return spieler.InventoryController;
 			}
 			catch
 			{
@@ -228,10 +259,10 @@ namespace Beutetresor
 			{
 				return true;
 			}
-			// Geld hat keine eigene Komponente - das Spiel beantwortet die
-			// Frage ueber die Vorlagenkennung. CurrencyUtil kennt dabei auch
-			// die Ausweichkennungen (etwa den grossen Rubelstapel), deshalb
-			// nicht selbst eine Liste von IDs pflegen.
+			// Money has no component of its own - the game answers the
+			// question via the template ID. CurrencyUtil also knows
+			// the alternative IDs (such as the big rouble stack), so
+			// don't maintain a list of IDs yourself.
 			if (NimmGeld.Value && IstGeld(gegenstand))
 			{
 				return true;
@@ -251,8 +282,8 @@ namespace Beutetresor
 			}
 		}
 
-		// Laeuft einen Gegenstand samt Inhalt ab. Ueber CompoundItem, nicht ueber
-		// den obfuskierten Basisklassennamen.
+		// Walks an item including its contents. Via CompoundItem, not via
+		// the obfuscated base class name.
 		private static IEnumerable<Item> AlleGegenstaende(Item wurzel)
 		{
 			if (wurzel == null)
@@ -281,41 +312,41 @@ namespace Beutetresor
 			}
 		}
 
-		/// <summary>Sucht einen Platz fuer den Gegenstand - erst in den
-		/// Behaeltern IM Tresor (Schluesseletui, Marken-Etui, Mappe), dann im
-		/// Tresor selbst.
+		/// <summary>Looks for a slot for the item - first in the
+		/// containers IN the vault (key tool, tag case, docs case), then in the
+		/// vault itself.
 		///
-		/// WARUM DIE REIHENFOLGE: Der Tresor nimmt fast alles an. Wer zuerst
-		/// ihn fragt, bekommt immer ein Ja - und der Schluessel landet lose
-		/// im Raster statt im Etui, obwohl eines da ist. Also erst die
-		/// Fachbehaelter fragen; sagt keiner ja, bleibt der Tresor.
+		/// WHY THIS ORDER: the vault accepts almost anything. Whoever asks
+		/// it first always gets a yes - and the key ends up loose
+		/// in the grid instead of in the key tool, although there is one. So ask the
+		/// compartment containers first; if none says yes, the vault remains.
 		///
-		/// Die Filter machen die Arbeit: Ein Schluesseletui nimmt nur
-		/// Schluessel, TryFindLocationForItem weist alles andere von selbst
-		/// ab. Wir muessen also nicht wissen, WAS ein Behaelter ist.</summary>
+		/// The filters do the work: a key tool only takes
+		/// keys, TryFindLocationForItem rejects everything else on its
+		/// own. So we don't need to know WHAT a container is.</summary>
 		///
-		/// 1.3.0: Reihenfolge der Ziele
-		///   1. Etuis im Tresor (mit Filtern, auch Etui im Beutel im Tresor)
-		///   2. Etuis im Rucksack
-		///   3. Beutel ohne Filter im Tresor
-		///   4. der Tresor selbst
-		/// Liegt der Fund schon im Tresor, kommen nur Etuis im Tresor in Frage -
-		/// aus dem sicheren Tresor wandert nichts zurueck in den Rucksack.</summary>
+		/// 1.3.0: order of targets
+		///   1. cases in the vault (with filters, also a case in a pouch in the vault)
+		///   2. cases in the backpack
+		///   3. pouches without filters in the vault
+		///   4. the vault itself
+		/// If the find is already in the vault, only cases in the vault qualify -
+		/// nothing moves from the secure vault back into the backpack.</summary>
 		///
-		/// 1.4.0: Schluessel zuerst in den KM Case (Keymaster), wenn einer im
-		/// Tresor liegt. Der Quest Case (Aufgaben-Gepaeck) ist nie ein Ziel -
-		/// er steht in keiner der Listen (FaecherSammeln).
+		/// 1.4.0: keys first into the KM Case (Keymaster), if one is in the
+		/// vault. The Quest Case (Aufgaben-Gepaeck) is never a target -
+		/// it is in none of the lists (FaecherSammeln).
 		private static ItemAddress FreienPlatzSuchen(Ziele ziele, Item gegenstand, bool schonImTresor)
 		{
 			CompoundItem jetzigerHalter = Halter(gegenstand);
 
 			if (InFaecherEinsortieren.Value)
 			{
-				if (ziele.KmCase != null && (object)ziele.KmCase != (object)jetzigerHalter && IstSchluessel(gegenstand))
+				if (ziele.KmCase != null && ziele.KmCase != jetzigerHalter && IstSchluessel(gegenstand))
 				{
-					// Keymasters Grenze fuer fremde Schluessel (10 Plaetze)
-					// prueft TryFindLocationForItem mit - ist sie voll, geht
-					// es mit der alten Reihenfolge weiter.
+					// Keymaster's limit for foreign keys (10 slots)
+					// is checked by TryFindLocationForItem too - if it is full,
+					// it continues with the old order.
 					ItemAddress km = ImGitterSuchen(ziele.KmCase, gegenstand);
 					if (km != null)
 					{
@@ -353,9 +384,9 @@ namespace Beutetresor
 		{
 			for (int i = 0; i < faecher.Count; i++)
 			{
-				// Nicht in den Behaelter "umziehen", in dem er schon liegt,
-				// und nicht in sich selbst.
-				if ((object)faecher[i] == (object)jetzigerHalter || (object)faecher[i] == (object)gegenstand)
+				// Don't "move" into the container it is already in,
+				// and not into itself.
+				if (faecher[i] == jetzigerHalter || faecher[i] == gegenstand)
 				{
 					continue;
 				}
@@ -368,7 +399,7 @@ namespace Beutetresor
 			return null;
 		}
 
-		// Der Behaelter, in dem der Gegenstand gerade liegt (oder null).
+		// The container the item is currently in (or null).
 		private static CompoundItem Halter(Item gegenstand)
 		{
 			try
@@ -386,11 +417,11 @@ namespace Beutetresor
 			}
 		}
 
-		/// <summary>Quest Case aus Aufgaben-Gepaeck - dort legt der
-		/// Beutetresor nie etwas hinein.</summary>
+		/// <summary>Quest Case from Aufgaben-Gepaeck - the
+		/// Beutetresor never puts anything in there.</summary>
 		internal const string QuestCaseId = "61afb620726b3782be0c8801";
 
-		/// <summary>KM Case von Keymaster - erstes Ziel fuer Schluessel.</summary>
+		/// <summary>KM Case from Keymaster - first target for keys.</summary>
 		internal const string KmCaseId = "6707ed1c4b4d4b6d00000001";
 
 		private static bool IstSchluessel(Item gegenstand)
@@ -426,14 +457,14 @@ namespace Beutetresor
 			return null;
 		}
 
-		/// <summary>Sammelt alle Behaelter unterhalb von <paramref name="wurzel"/>,
-		/// auch verschachtelte (Etui im Beutel im Tresor), getrennt nach
-		/// "mit Filtern" (Etuis) und "ohne Filter" (Beutel).
+		/// <summary>Collects all containers below <paramref name="wurzel"/>,
+		/// including nested ones (case in a pouch in the vault), split into
+		/// "with filters" (cases) and "without filters" (pouches).
 		///
-		/// RANGFOLGE: Ein Fach mit Filtern ist auf etwas Bestimmtes gemuenzt
-		/// und geht vor; bei gleichem Rang gewinnt das kleinere Raster. So
-		/// landet ein Schluessel im Schluesseletui und nicht in einem grossen
-		/// Beutel, der zufaellig auch im Tresor liegt.</summary>
+		/// PRIORITY: a grid with filters is meant for something specific
+		/// and goes first; at equal rank the smaller grid wins. That way
+		/// a key ends up in the key tool and not in a big
+		/// pouch that happens to be in the vault too.</summary>
 		private static void FaecherSammeln(CompoundItem wurzel, List<CompoundItem> etuis, List<CompoundItem> beutel)
 		{
 			if (wurzel == null || wurzel.Grids == null)
@@ -477,8 +508,8 @@ namespace Beutetresor
 			Ziele z = new Ziele();
 			z.Tresor = tresor;
 			FaecherSammeln(tresor, z.EtuisTresor, z.BeutelTresor);
-			// Im Rucksack nur Etuis - Beutel im Rucksack sind keine Ablage,
-			// sondern selbst Quelle.
+			// In the backpack only cases - pouches in the backpack are not storage
+			// but a source themselves.
 			FaecherSammeln(rucksack, z.EtuisRucksack, null);
 			NachRangSortieren(z.EtuisTresor);
 			NachRangSortieren(z.BeutelTresor);
@@ -502,14 +533,14 @@ namespace Beutetresor
 					mitFiltern = true;
 				}
 			}
-			// Ohne Filter heisst "nimmt alles" - solche Behaelter ganz nach
-			// hinten, damit sie nichts wegschnappen.
+			// Without a filter means "takes anything" - put such containers at the very
+			// back so they don't snatch things away.
 			return (mitFiltern ? 0 : 100000) + flaeche;
 		}
 
-		// Sagt bei eingeschaltetem Protokoll, WO das Umraeumen aussteigt.
-		// Gedrosselt: jede Meldung hoechstens alle 5 Sekunden, sonst flutet
-		// der 1-Sekunden-Takt das Log.
+		// With logging enabled, says WHERE the moving bails out.
+		// Throttled: each message at most every 5 seconds, otherwise the
+		// 1-second tick floods the log.
 		private static readonly Dictionary<string, float> _letzteMeldung = new Dictionary<string, float>();
 
 		private void Diagnose(string text)
@@ -525,45 +556,45 @@ namespace Beutetresor
 				return;
 			}
 			_letzteMeldung[text] = jetzt;
-			Logger.LogInfo("[Beutetresor] " + text);
+			Log.LogInfo("[Beutetresor] " + text);
 		}
 
 		private void Aufraeumen()
 		{
 			GameWorld welt = Singleton<GameWorld>.Instance;
-			// Eine GameWorld gibt es auch im Versteck (HideoutGameWorld) - und
-			// sie bleibt nach dem Verlassen des Verstecks bis zum naechsten
-			// Raidstart stehen (TarkovApplication.HideHideout gibt sie nicht
-			// frei). Ihr MainPlayer ist die HideoutPlayer-Figur mit der echten
-			// Profil-Inventarsteuerung. Ohne diese Pruefung raeumte der Mod
-			// also auch im Versteck und im Hauptmenue um.
-			if (welt == null || welt is HideoutGameWorld)
+			// There is a GameWorld in the hideout too (HideoutGameWorld) - and
+			// after leaving the hideout it stays around until the next
+			// raid start (TarkovApplication.HideHideout does not release
+			// it). Its MainPlayer is the HideoutPlayer figure with the real
+			// profile inventory controller. Without this check the mod
+			// would also move things around in the hideout and in the main menu.
+			if (welt == null || welt.TryCast<HideoutGameWorld>() != null)
 			{
-				return;   // kein Einsatz - normal, nicht melden
+				return;   // no raid - normal, don't report
 			}
 			Player spieler = welt.MainPlayer;
 			if (spieler == null)
 			{
-				Diagnose("Abbruch: kein Spieler.");
+				Diagnose("Aborted: no player.");
 				return;
 			}
 			InventoryController steuerung = SteuererHolen(spieler);
 			if (steuerung == null || steuerung.Inventory == null)
 			{
-				Diagnose("Abbruch: Inventar-Steuerer nicht gefunden.");
+				Diagnose("Aborted: inventory controller not found.");
 				return;
 			}
 			InventoryEquipment ausruestung = steuerung.Inventory.Equipment;
 			if (ausruestung == null)
 			{
-				Diagnose("Abbruch: keine Ausruestung.");
+				Diagnose("Aborted: no equipment.");
 				return;
 			}
 			Slot tresorSlot = ausruestung.GetSlot(SlotSicherheitsbehaelter);
 			CompoundItem tresor = (tresorSlot != null) ? (tresorSlot.ContainedItem as CompoundItem) : null;
 			if (tresor == null)
 			{
-				Diagnose("Abbruch: kein Sicherheitsbehaelter im Slot.");
+				Diagnose("Aborted: no secure container in the slot.");
 				return;
 			}
 
@@ -576,9 +607,9 @@ namespace Beutetresor
 			CompoundItem rucksack = (rucksackSlot != null) ? (rucksackSlot.ContainedItem as CompoundItem) : null;
 			Ziele ziele = ZieleSammeln(tresor, RucksackEtuisNutzen.Value ? rucksack : null);
 
-			// Fundstuecke sammeln. Was schon in einem Etui liegt (im Tresor oder
-			// im Rucksack), ist einsortiert und bleibt liegen - sonst wuerde es
-			// zwischen Rucksack-Etui und Tresor hin und her geschoben.
+			// Collect finds. What already sits in a case (in the vault or
+			// in the backpack) is sorted and stays put - otherwise it would
+			// be shoved back and forth between backpack case and vault.
 			List<Item> kandidaten = new List<Item>();
 			HashSet<Item> imTresor = new HashSet<Item>();
 			foreach (EquipmentSlot slot in quellen)
@@ -597,11 +628,11 @@ namespace Beutetresor
 			}
 			if (kandidaten.Count == 0)
 			{
-				Diagnose("Nichts zu tun: keine Marken/Schluessel/Geld ausserhalb der Etuis.");
+				Diagnose("Nothing to do: no dogtags/keys/money outside the cases.");
 				return;
 			}
-			Diagnose(kandidaten.Count + " Fundstueck(e); Etuis im Tresor: " + ziele.EtuisTresor.Count
-				+ ", Beutel im Tresor: " + ziele.BeutelTresor.Count + ", Etuis im Rucksack: " + ziele.EtuisRucksack.Count + ".");
+			Diagnose(kandidaten.Count + " item(s) found; cases in the secure container: " + ziele.EtuisTresor.Count
+				+ ", pouches in the secure container: " + ziele.BeutelTresor.Count + ", cases in the backpack: " + ziele.EtuisRucksack.Count + ".");
 
 			List<string> verschoben = new List<string>();
 			foreach (Item gegenstand in kandidaten)
@@ -612,20 +643,20 @@ namespace Beutetresor
 				{
 					if (!schonImTresor)
 					{
-						Diagnose("Kein Platz im Tresor fuer " + Anzeigename(gegenstand) + ".");
+						Diagnose("No room in the secure container for " + Anzeigename(gegenstand) + ".");
 					}
 					continue;
 				}
 				var zug = EFT.InventoryLogic.ItemManipulator.Move(gegenstand, adresse, (EFT.InventoryLogic.ItemController)(object)steuerung, true);
 				if (!zug.Succeeded)
 				{
-					Diagnose("Zug abgelehnt fuer " + Anzeigename(gegenstand) + " (Move nicht erfolgreich).");
+					Diagnose("Move rejected for " + Anzeigename(gegenstand) + " (Move not successful).");
 					continue;
 				}
 				EFT.InventoryLogic.IOperationResult vorgang = (EFT.InventoryLogic.IOperationResult)(object)zug.Value;
 				if (vorgang == null || !((EFT.InventoryLogic.ItemController)steuerung).CanExecute(vorgang))
 				{
-					Diagnose("CanExecute verweigert fuer " + Anzeigename(gegenstand) + ".");
+					Diagnose("CanExecute refused for " + Anzeigename(gegenstand) + ".");
 					continue;
 				}
 				((EFT.InventoryLogic.ItemController)steuerung).RunNetworkTransaction(vorgang, null);
@@ -633,7 +664,7 @@ namespace Beutetresor
 				if (Protokoll.Value)
 				{
 					CompoundItem neu = adresse.Container != null ? adresse.Container.ParentItem as CompoundItem : null;
-					Logger.LogInfo("[Beutetresor] " + Anzeigename(gegenstand) + " -> " + (neu != null ? Anzeigename(neu) : "?"));
+					Log.LogInfo("[Beutetresor] " + Anzeigename(gegenstand) + " -> " + (neu != null ? Anzeigename(neu) : "?"));
 				}
 			}
 
@@ -662,8 +693,8 @@ namespace Beutetresor
 				{
 					continue;
 				}
-				// Im Quest Case bleibt liegen, was dort hingelegt wurde -
-				// nur Schluessel gehoeren nicht hinein und wandern weiter.
+				// Whatever was put into the Quest Case stays there -
+				// only keys don't belong in it and move on.
 				if (halter != null && halter.StringTemplateId == QuestCaseId && !IstSchluessel(g))
 				{
 					continue;
@@ -672,43 +703,22 @@ namespace Beutetresor
 			}
 		}
 
-		private static MethodInfo _methodeName;
-		private static bool _nameGesucht;
-
 		private static string Anzeigename(Item gegenstand)
 		{
 			if (gegenstand == null)
 			{
 				return "?";
 			}
-			if (!_nameGesucht)
+			try
 			{
-				_nameGesucht = true;
-				try
+				string text = gegenstand.LocalizedName();
+				if (!string.IsNullOrEmpty(text))
 				{
-					_methodeName = typeof(Item).Assembly.GetTypes()
-						.SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public))
-						.FirstOrDefault(m => m.Name == "LocalizedName" && m.ReturnType == typeof(string)
-							&& m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(Item));
-				}
-				catch
-				{
-					_methodeName = null;
+					return text;
 				}
 			}
-			if (_methodeName != null)
+			catch
 			{
-				try
-				{
-					string text = _methodeName.Invoke(null, new object[1] { gegenstand }) as string;
-					if (!string.IsNullOrEmpty(text))
-					{
-						return text;
-					}
-				}
-				catch
-				{
-				}
 			}
 			return gegenstand.StringTemplateId;
 		}
