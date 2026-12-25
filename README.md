@@ -1,7 +1,33 @@
 # Beutetresor (loot safe)
 
-During the raid, automatically moves **dog tags** and **keys** into the
-secure container as soon as they show up in the backpack, vest or pockets.
+**Dog tags, keys and money go into your secure container by themselves.** During the raid the mod moves them there as soon as they show up in your backpack, rig or pockets. No key to press, nothing to set up.
+
+## Features
+
+| Feature | What it does |
+|---|---|
+| **Dog tags** | Tags of killed enemies go into the secure container |
+| **Keys** | Keys and keycards, including those added by other mods |
+| **Money** | Roubles, dollars, euros and GP coins |
+| **Uses your cases** | Finds go into the matching case (dog tag case, key tool, wallet) instead of lying loose |
+| **KM Case (Keymaster)** | Keys go there first when one is in your secure container |
+| **Tidies up** | Loose finds in the secure container are sorted into the matching case |
+
+If there is no room, the item stays where it is and is tried again on the next pass.
+
+## Settings
+
+F12 menu. Everything is on by default except **Write log**.
+
+| Section | Settings |
+|---|---|
+| **1. General** | Enabled, Sort into cases in the container, Use cases in the backpack, Tidy up the secure container |
+| **2. What** | Dogtags, Keys, Money |
+| **3. Sources** | Backpack, Rig, Pockets |
+| **4. Timing** | Check interval (0.25-10 s, default 1 s) |
+| **5. Display** | In-game message, Write log |
+
+---
 
 ## How this mod was made (AI disclosure)
 
@@ -27,34 +53,14 @@ bug, please open an [issue](https://github.com/Kaanori/spt-beutetresor/issues).
 
 Delete the mod's files from `BepInEx/plugins/` (settings: `BepInEx/config/` for client mods) and restart the game.
 
-## How it works
+---
 
-Every *Check interval* seconds (default 1 s) the player's inventory is
-scanned. Detection works via the item components `DogtagComponent` and
-`KeyComponent`, not via template lists. That way keys from mods and future
-additions are covered without maintenance. Keycards carry the same
-`KeyComponent` and are covered too.
+## Good to know
 
-Keys go to the **KM Case** (Keymaster) first, when one is in your secure container (if it is full, the usual order applies). The **Quest Case** of Aufgaben-Gepaeck is never used as a target: whatever you put there stays; only keys are moved out.
-
-If there is no room in the secure container, the item stays where it is
-and is retried on the next pass.
-
-## Settings (F12)
-
-| Section | Switches |
-|---|---|
-| 1. General | Enabled, Sort into cases in the container, Use cases in the backpack, Tidy up the secure container |
-| 2. What | Dogtags, Keys, Money |
-| 3. Sources | Backpack, Rig, Pockets |
-| 4. Timing | Check interval (0.25-10 s) |
-| 5. Display | In-game message, Write log |
-
-## Why not an existing mod
-
-"Transfer loot into a container automatically" (CactusPie) does it with
-Ctrl+click and needs a container marked with `@loot` in the safe — so
-semi-automatic and with setup effort. Here it happens by itself.
+- **Items are recognised by what they are,** not by a list (`DogtagComponent` and `KeyComponent`). That way keys from mods and future additions are covered without maintenance.
+- **The Quest Case of [Aufgaben-Gepaeck](https://github.com/Kaanori/spt-aufgabengepaeck) is never used as a target.** Whatever you put there stays; only keys are moved out.
+- **If the KM Case is full,** the usual order applies: matching case in the secure container, matching case in the backpack, then loose in the secure container.
+- **Difference to "Transfer loot into a container automatically" (CactusPie):** that mod works with Ctrl+click and needs a container marked with `@loot` in the safe. Here it happens by itself.
 
 ## Building from source
 
